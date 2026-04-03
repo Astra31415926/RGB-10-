@@ -1,0 +1,106 @@
+<script>
+    // --- ADVANCED LOGIC ENGINE (Bradley Thresholding) ---
+    function applyBradley(imgData, chIdx) {
+        const w = imgData.width, h = imgData.height;
+        const input = imgData.data;
+        const output = new Uint8ClampedArray(w * h * 4);
+        const intImg = new Int32Array(w * h);
+        const s = Math.floor(w / 8), t = 15; // Параметры адаптивности
+
+        // 1. Создаем интегральное изображение для быстрого расчета среднего
+        for (let y = 0; y < h; y++) {
+            let sum = 0;
+            for (let x = 0; x < w; x++) {
+                sum += input[(y * w + x) * 4 + chIdx];
+                intImg[y * w + x] = (y > 0 ? intImg[(y - 1) * w + x] : 0) + sum;
+            }
+        }
+
+        // 2. Адаптивная бинаризация
+        for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+                const x1 = Math.max(x - s, 0), x2 = Math.min(x + s, w - 1);
+                const y1 = Math.max(y - s, 0), y2 = Math.min(y + s, h - 1);
+                const count = (x2 - x1) * (y2 - y1);
+                const sum = intImg[y2 * w + x2] - intImg[y1 * w + x2] - intImg[y2 * w + x1] + intImg[y1 * w + x1];
+                const val = input[(y * w + x) * 4 + chIdx];
+                
+                const res = (val * count < sum * (100 - t) / 100) ? 0 : 255;
+                const idx = (y * w + x) * 4;
+                output[idx] = output[idx+1] = output[idx+2] = res;
+                output[idx+3] = 255;
+            }
+        }
+        return output;
+    }
+
+    // --- ОБНОВЛЕННАЯ ФУНКЦИЯ processImageData ---
+    function processImageData(img, w, h, isFileScan) {
+        let foundAny = false;
+        
+        [0, 1, 2].forEach(idx => {
+            const ch = ['r', 'g', 'b'][idx];
+            if (results[ch]) return;
+
+            // Используем умную бинаризацию вместо простого порога
+            const monoData = applyBradley(img, idx);
+            const code = jsQR(monoData, w, h, { inversionAttempts: "attemptBoth" });
+            
+            if (code) {
+                results[ch] = code.data;
+                foundAny = true;
+            }
+        });
+
+        if(foundAny) {
+            // Если нашли хотя бы синий (приоритет) или все три
+            if (results.b || (results.r && results.g && results.b)) {
+                analysisReady = true;
+                if(!isFileScan) triggerCaptureSequence();
+            }
+        }
+        return foundAny;
+    }
+
+    // --- ИСПРАВЛЕННЫЙ КРОП ДЛЯ ГАЛЕРЕИ (handleFile) ---
+    function handleFile(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            const img = new Image();
+            img.onload = () => {
+                prepareScannerUI();
+                
+                // Центрируем и кропаем любое изображение в квадрат 480x480
+                const scanSize = 1024; // Для файлов используем высокое разрешение
+                const scv = document.createElement('canvas');
+                scv.width = scanSize; scv.height = scanSize;
+                const sctx = scv.getContext('2d');
+                
+                let sx, sy, sw, sh;
+                if (img.width > img.height) {
+                    sw = img.height; sh = img.height;
+                    sx = (img.width - sw) / 2; sy = 0;
+                } else {
+                    sw = img.width; sh = img.width;
+                    sx = 0; sy = (img.height - sh) / 2;
+                }
+                
+                sctx.drawImage(img, sx, sy, sw, sh, 0, 0, scanSize, scanSize);
+                
+                // Визуальный фриз-фрейм
+                els.freeze.width = 480; els.freeze.height = 480;
+                els.freeze.getContext('2d').drawImage(scv, 0, 0, 480, 480);
+                els.freeze.classList.remove('hidden');
+                els.video.classList.add('hidden');
+
+                const data = sctx.getImageData(0,0,scanSize,scanSize);
+                const success = processImageData(data, scanSize, scanSize, true);
+                startVisualizationSequence(success);
+            };
+            img.src = ev.target.result;
+        };
+        reader.readAsDataURL(file);
+    }
+</script>
